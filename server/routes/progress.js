@@ -1,15 +1,16 @@
 import { Router } from 'express'
-import { db } from '../db.js'
+import { execute, queryAll, queryOne } from '../db.js'
 import { requireAuth } from '../auth.js'
 import { evaluateLevelRun, isValidLevel } from '../scoring.js'
 
 const router = Router()
 const MAX_DRAFT_BYTES = 32 * 1024
 
-function loadUserRecords(userId) {
-  const rows = db
-    .prepare('SELECT module, level, points, passed, stars, review_json FROM level_records WHERE user_id = ?')
-    .all(userId)
+async function loadUserRecords(userId) {
+  const rows = await queryAll(
+    'SELECT module, level, points, passed, stars, review_json FROM level_records WHERE user_id = ?',
+    [userId],
+  )
   const records = { literacy: {}, numeracy: {} }
   for (const row of rows) {
     let review
@@ -30,12 +31,11 @@ function loadUserRecords(userId) {
   return records
 }
 
-function loadUserDrafts(userId) {
-  const rows = db
-    .prepare(
-      'SELECT module, level, draft_json FROM quest_drafts WHERE user_id = ? ORDER BY updated_at DESC',
-    )
-    .all(userId)
+async function loadUserDrafts(userId) {
+  const rows = await queryAll(
+    'SELECT module, level, draft_json FROM quest_drafts WHERE user_id = ? ORDER BY updated_at DESC',
+    [userId],
+  )
   const drafts = []
   for (const row of rows) {
     try {
@@ -48,14 +48,20 @@ function loadUserDrafts(userId) {
   return drafts
 }
 
-router.get('/progress', requireAuth, (req, res) => {
-  return res.json({
-    records: loadUserRecords(req.user.id),
-    drafts: loadUserDrafts(req.user.id),
-  })
+router.get('/progress', requireAuth, async (req, res) => {
+  try {
+    const [records, drafts] = await Promise.all([
+      loadUserRecords(req.user.id),
+      loadUserDrafts(req.user.id),
+    ])
+    return res.json({ records, drafts })
+  } catch (err) {
+    console.error('Load progress error:', err?.message || 'unknown error')
+    return res.status(500).json({ error: 'Could not load your saved progress.' })
+  }
 })
 
-router.put('/quests/draft', requireAuth, (req, res) => {
+router.put('/quests/draft', requireAuth, async (req, res) => {
   const module = req.body?.module
   const level = Number(req.body?.level)
   const draft = req.body?.draft
@@ -72,34 +78,43 @@ router.put('/quests/draft', requireAuth, (req, res) => {
     return res.status(413).json({ error: 'Quest draft is too large.' })
   }
 
-  const now = new Date().toISOString()
-  db.prepare(
-    `INSERT INTO quest_drafts (user_id, module, level, draft_json, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(user_id, module, level) DO UPDATE SET
-       draft_json = excluded.draft_json,
-       updated_at = excluded.updated_at`,
-  ).run(req.user.id, module, level, serialized, now)
-
-  return res.json({ ok: true })
+  try {
+    const now = new Date().toISOString()
+    await execute(
+      `INSERT INTO quest_drafts (user_id, module, level, draft_json, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, module, level) DO UPDATE SET
+         draft_json = excluded.draft_json,
+         updated_at = excluded.updated_at`,
+      [req.user.id, module, level, serialized, now],
+    )
+    return res.json({ ok: true })
+  } catch (err) {
+    console.error('Save draft error:', err?.message || 'unknown error')
+    return res.status(500).json({ error: 'Could not save your unfinished quest.' })
+  }
 })
 
-router.delete('/quests/draft/:module/:level', requireAuth, (req, res) => {
+router.delete('/quests/draft/:module/:level', requireAuth, async (req, res) => {
   const module = req.params.module
   const level = Number(req.params.level)
   if (!isValidLevel(module, level)) {
     return res.status(400).json({ error: 'Invalid module or level.' })
   }
 
-  db.prepare('DELETE FROM quest_drafts WHERE user_id = ? AND module = ? AND level = ?').run(
-    req.user.id,
-    module,
-    level,
-  )
-  return res.json({ ok: true })
+  try {
+    await execute(
+      'DELETE FROM quest_drafts WHERE user_id = ? AND module = ? AND level = ?',
+      [req.user.id, module, level],
+    )
+    return res.json({ ok: true })
+  } catch (err) {
+    console.error('Delete draft error:', err?.message || 'unknown error')
+    return res.status(500).json({ error: 'Could not clear your unfinished quest.' })
+  }
 })
 
-router.post('/quests/complete', requireAuth, (req, res) => {
+router.post('/quests/complete', requireAuth, async (req, res) => {
   const module = req.body?.module
   const level = Number(req.body?.level)
   const events = req.body?.events
@@ -109,59 +124,59 @@ router.post('/quests/complete', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Invalid module or level.' })
   }
 
-  if (level > 1) {
-    const prev = db
-      .prepare(
+  try {
+    if (level > 1) {
+      const prev = await queryOne(
         'SELECT passed FROM level_records WHERE user_id = ? AND module = ? AND level = ?',
+        [req.user.id, module, level - 1],
       )
-      .get(req.user.id, module, level - 1)
-    if (!prev?.passed) {
-      return res.status(403).json({ error: `Pass level ${level - 1} to unlock level ${level}.` })
+      if (!prev?.passed) {
+        return res.status(403).json({ error: `Pass level ${level - 1} to unlock level ${level}.` })
+      }
     }
-  }
 
-  const evaluation = evaluateLevelRun(module, level, events, hintedQuestions)
-  if (!evaluation.ok) {
-    return res.status(400).json({ error: evaluation.error })
-  }
+    const evaluation = evaluateLevelRun(module, level, events, hintedQuestions)
+    if (!evaluation.ok) {
+      return res.status(400).json({ error: evaluation.error })
+    }
 
-  const existing = db
-    .prepare(
+    const existing = await queryOne(
       'SELECT points, stars, passed FROM level_records WHERE user_id = ? AND module = ? AND level = ?',
+      [req.user.id, module, level],
     )
-    .get(req.user.id, module, level)
 
-  const bestPoints = Math.max(existing?.points ?? 0, evaluation.points)
-  const bestStars = Math.max(existing?.stars ?? 0, evaluation.stars)
-  const added = bestPoints - (existing?.points ?? 0)
-  const reviewJson = JSON.stringify(evaluation.review)
-  const now = new Date().toISOString()
+    const bestPoints = Math.max(existing?.points ?? 0, evaluation.points)
+    const bestStars = Math.max(existing?.stars ?? 0, evaluation.stars)
+    const added = bestPoints - (existing?.points ?? 0)
+    const reviewJson = JSON.stringify(evaluation.review)
+    const now = new Date().toISOString()
 
-  const saveTx = db.transaction(() => {
-    db.prepare(
+    await execute(
       `INSERT INTO level_records (user_id, module, level, points, passed, stars, review_json, updated_at)
        VALUES (?, ?, ?, ?, 1, ?, ?, ?)
        ON CONFLICT(user_id, module, level) DO UPDATE SET
-         points = MAX(level_records.points, excluded.points),
+         points = excluded.points,
          passed = 1,
-         stars = MAX(level_records.stars, excluded.stars),
+         stars = excluded.stars,
          review_json = excluded.review_json,
          updated_at = excluded.updated_at`,
-    ).run(req.user.id, module, level, bestPoints, bestStars, reviewJson, now)
-
-    db.prepare('DELETE FROM quest_drafts WHERE user_id = ? AND module = ? AND level = ?').run(
-      req.user.id,
-      module,
-      level,
+      [req.user.id, module, level, bestPoints, bestStars, reviewJson, now],
     )
-  })
-  saveTx()
 
-  return res.json({
-    record: { points: bestPoints, passed: true, stars: bestStars, review: evaluation.review },
-    computed: { points: evaluation.points, stars: evaluation.stars, added, review: evaluation.review },
-    records: loadUserRecords(req.user.id),
-  })
+    await execute(
+      'DELETE FROM quest_drafts WHERE user_id = ? AND module = ? AND level = ?',
+      [req.user.id, module, level],
+    )
+
+    return res.json({
+      record: { points: bestPoints, passed: true, stars: bestStars, review: evaluation.review },
+      computed: { points: evaluation.points, stars: evaluation.stars, added, review: evaluation.review },
+      records: await loadUserRecords(req.user.id),
+    })
+  } catch (err) {
+    console.error('Complete quest error:', err?.message || 'unknown error')
+    return res.status(500).json({ error: 'Could not save your score right now.' })
+  }
 })
 
 export default router

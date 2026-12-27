@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { db } from '../db.js'
+import { execute, queryOne } from '../db.js'
 import { publicUser, requireAuth } from '../auth.js'
 
 const router = Router()
@@ -7,9 +7,9 @@ const router = Router()
 const NAME_LIMIT = 40
 const BIO_LIMIT = 140
 const PHOTO_PREFIX = 'data:image/jpeg;base64,'
-const PHOTO_MAX_CHARS = 220_000 // ~165 KB binary cap for 256x256 JPEG
+const PHOTO_MAX_CHARS = 220_000
 
-router.put('/', requireAuth, (req, res) => {
+router.put('/', requireAuth, async (req, res) => {
   const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : ''
   const rawBio = typeof req.body?.bio === 'string' ? req.body.bio.trim() : ''
   const rawPhoto = typeof req.body?.photo === 'string' ? req.body.photo : ''
@@ -33,20 +33,23 @@ router.put('/', requireAuth, (req, res) => {
     }
   }
 
-  const now = new Date().toISOString()
-  db.prepare('UPDATE users SET name = ?, bio = ?, photo = ?, updated_at = ? WHERE id = ?').run(
-    rawName,
-    rawBio,
-    rawPhoto,
-    now,
-    req.user.id,
-  )
+  try {
+    const now = new Date().toISOString()
+    await execute(
+      'UPDATE users SET name = ?, bio = ?, photo = ?, updated_at = ? WHERE id = ?',
+      [rawName, rawBio, rawPhoto, now, req.user.id],
+    )
 
-  const updated = db
-    .prepare('SELECT id, name, email, bio, photo FROM users WHERE id = ?')
-    .get(req.user.id)
+    const updated = await queryOne(
+      'SELECT id, name, email, bio, photo FROM users WHERE id = ?',
+      [req.user.id],
+    )
 
-  return res.json({ user: publicUser(updated) })
+    return res.json({ user: publicUser(updated) })
+  } catch (err) {
+    console.error('Profile update error:', err?.message || 'unknown error')
+    return res.status(500).json({ error: 'Could not save your profile right now.' })
+  }
 })
 
 export default router

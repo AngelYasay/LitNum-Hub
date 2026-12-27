@@ -1,19 +1,91 @@
-import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const defaultDbPath = path.resolve(import.meta.dirname, '..', 'data', 'litnum.sqlite')
-const dbPath = process.env.DATABASE_PATH
-  ? path.resolve(process.cwd(), process.env.DATABASE_PATH)
-  : defaultDbPath
+function getPostgresUrl() {
+  return process.env.DATABASE_URL || process.env.POSTGRES_URL || ''
+}
 
-fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+export function isPostgres() {
+  return Boolean(getPostgresUrl())
+}
 
-export const db = new Database(dbPath)
-db.pragma('journal_mode = WAL')
-db.pragma('foreign_keys = ON')
+function toPgPlaceholders(sql) {
+  let index = 0
+  return sql.replace(/\?/g, () => `$${++index}`)
+}
 
-export function runMigrations() {
+let pgClient = null
+let sqliteDb = null
+let initPromise = null
+
+async function initPostgres() {
+  const { neon } = await import('@neondatabase/serverless')
+  const sql = neon(getPostgresUrl())
+  pgClient = sql
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT,
+      bio TEXT NOT NULL DEFAULT '',
+      photo TEXT NOT NULL DEFAULT '',
+      google_id TEXT UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `
+  await sql`
+    CREATE TABLE IF NOT EXISTS sessions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `
+  await sql`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`
+  await sql`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`
+  await sql`
+    CREATE TABLE IF NOT EXISTS level_records (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      module TEXT NOT NULL CHECK (module IN ('literacy', 'numeracy')),
+      level INTEGER NOT NULL CHECK (level >= 1),
+      points INTEGER NOT NULL DEFAULT 0,
+      passed INTEGER NOT NULL DEFAULT 0,
+      stars INTEGER NOT NULL DEFAULT 0,
+      review_json TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, module, level)
+    )
+  `
+  await sql`ALTER TABLE level_records ADD COLUMN IF NOT EXISTS review_json TEXT`
+  await sql`
+    CREATE TABLE IF NOT EXISTS quest_drafts (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      module TEXT NOT NULL CHECK (module IN ('literacy', 'numeracy')),
+      level INTEGER NOT NULL CHECK (level >= 1),
+      draft_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, module, level)
+    )
+  `
+}
+
+async function initSqlite() {
+  const { default: Database } = await import('better-sqlite3')
+  const defaultDbPath = path.resolve(import.meta.dirname, '..', 'data', 'litnum.sqlite')
+  const dbPath = process.env.DATABASE_PATH
+    ? path.resolve(process.cwd(), process.env.DATABASE_PATH)
+    : defaultDbPath
+
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+
+  const db = new Database(dbPath)
+  db.pragma('journal_mode = WAL')
+  db.pragma('foreign_keys = ON')
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,13 +113,48 @@ export function runMigrations() {
 
   for (const file of files) {
     if (applied.has(file)) continue
-    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8')
+    const sqlText = fs.readFileSync(path.join(migrationsDir, file), 'utf8')
     const apply = db.transaction(() => {
-      db.exec(sql)
+      db.exec(sqlText)
       insertMigration.run(file, new Date().toISOString())
     })
     apply()
   }
+
+  sqliteDb = db
 }
 
-runMigrations()
+export function ensureDb() {
+  if (!initPromise) {
+    initPromise = (isPostgres() ? initPostgres() : initSqlite()).catch((err) => {
+      initPromise = null
+      throw err
+    })
+  }
+  return initPromise
+}
+
+export async function queryOne(sql, params = []) {
+  await ensureDb()
+  if (pgClient) {
+    const rows = await pgClient.query(toPgPlaceholders(sql), params)
+    return rows[0] ?? null
+  }
+  return sqliteDb.prepare(sql).get(...params) ?? null
+}
+
+export async function queryAll(sql, params = []) {
+  await ensureDb()
+  if (pgClient) {
+    return await pgClient.query(toPgPlaceholders(sql), params)
+  }
+  return sqliteDb.prepare(sql).all(...params)
+}
+
+export async function execute(sql, params = []) {
+  await ensureDb()
+  if (pgClient) {
+    return await pgClient.query(toPgPlaceholders(sql), params)
+  }
+  return sqliteDb.prepare(sql).run(...params)
+}

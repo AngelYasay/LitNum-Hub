@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
-import { db } from './db.js'
+import { execute, queryOne } from './db.js'
 
 export const SESSION_COOKIE = 'litnum_session'
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
@@ -20,7 +20,7 @@ function hashToken(token) {
 }
 
 export function cookieOptions(maxAge = SESSION_TTL_MS) {
-  const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod')
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL) || process.argv.includes('--prod')
   return {
     httpOnly: true,
     sameSite: 'lax',
@@ -30,23 +30,24 @@ export function cookieOptions(maxAge = SESSION_TTL_MS) {
   }
 }
 
-export function createSession(userId) {
+export async function createSession(userId) {
   const token = crypto.randomBytes(32).toString('hex')
   const now = new Date()
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS)
-  db.prepare(
+  await execute(
     'INSERT INTO sessions (user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?)',
-  ).run(userId, hashToken(token), expiresAt.toISOString(), now.toISOString())
+    [userId, hashToken(token), expiresAt.toISOString(), now.toISOString()],
+  )
   return token
 }
 
-export function deleteSession(token) {
+export async function deleteSession(token) {
   if (!token) return
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token))
+  await execute('DELETE FROM sessions WHERE token_hash = ?', [hashToken(token)])
 }
 
-export function deleteExpiredSessions() {
-  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString())
+export async function deleteExpiredSessions() {
+  await execute('DELETE FROM sessions WHERE expires_at <= ?', [new Date().toISOString()])
 }
 
 export function publicUser(row) {
@@ -60,29 +61,32 @@ export function publicUser(row) {
   }
 }
 
-export function attachUser(req, _res, next) {
-  const token = req.cookies?.[SESSION_COOKIE]
-  req.user = null
-  if (!token || typeof token !== 'string') return next()
+export async function attachUser(req, _res, next) {
+  try {
+    const token = req.cookies?.[SESSION_COOKIE]
+    req.user = null
+    if (!token || typeof token !== 'string') return next()
 
-  const row = db
-    .prepare(
+    const row = await queryOne(
       `SELECT u.id, u.name, u.email, u.bio, u.photo, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`,
+      [hashToken(token)],
     )
-    .get(hashToken(token))
 
-  if (!row) return next()
+    if (!row) return next()
 
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
-    deleteSession(token)
-    return next()
+    if (new Date(row.expires_at).getTime() <= Date.now()) {
+      await deleteSession(token)
+      return next()
+    }
+
+    req.user = publicUser(row)
+    next()
+  } catch (err) {
+    next(err)
   }
-
-  req.user = publicUser(row)
-  next()
 }
 
 export function requireAuth(req, res, next) {

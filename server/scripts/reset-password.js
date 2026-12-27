@@ -1,5 +1,5 @@
 import 'dotenv/config'
-import { db } from '../db.js'
+import { execute, queryOne } from '../db.js'
 import { hashPassword } from '../auth.js'
 
 const [, , rawEmail, newPassword] = process.argv
@@ -15,7 +15,7 @@ if (newPassword.length < 8 || newPassword.length > 128) {
   process.exit(1)
 }
 
-const user = db.prepare('SELECT id, name, email FROM users WHERE email = ?').get(email)
+const user = await queryOne('SELECT id, name, email FROM users WHERE email = ?', [email])
 if (!user) {
   console.error(`Error: No learner account found for ${email}.`)
   process.exit(1)
@@ -24,14 +24,11 @@ if (!user) {
 const passwordHash = await hashPassword(newPassword)
 const now = new Date().toISOString()
 
-const update = db.transaction(() => {
-  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
-    passwordHash,
-    now,
-    user.id,
-  )
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id)
-})
+await execute('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [
+  passwordHash,
+  now,
+  user.id,
+])
+await execute('DELETE FROM sessions WHERE user_id = ?', [user.id])
 
-update()
 console.log(`Password reset for ${user.name} (${user.email}). Active sessions were cleared.`)
