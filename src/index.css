@@ -1,0 +1,167 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500;1,600&display=swap');
+@import 'tailwindcss';
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --color-alabaster: #f5f5eb;
+  --color-sapphire: #000f6e;
+  --color-crimson: #960f0f;
+  --color-sand: #e6c873;
+  --color-cerulean: #96c3ff;
+  --font-sans: 'DM Sans', sans-serif;
+  --font-serif: 'Playfair Display', Georgia, serif;
+}
+
+@keyframes quest-pop {
+  0% { transform: scale(0.75) rotate(-12deg); }
+  55% { transform: scale(1.4) rotate(8deg); }
+  100% { transform: scale(1) rotate(0); }
+}
+
+@keyframes nimbo-pop {
+  0% { opacity: 0; transform: scale(0.68) translateY(18px); }
+  14% { opacity: 1; transform: scale(1.06) translateY(-6px); }
+  24% { opacity: 1; transform: scale(0.98) translateY(2px); }
+  32%, 82% { opacity: 1; transform: scale(1) translateY(0); }
+  100% { opacity: 0; transform: scale(0.94) translateY(-10px); }
+}
+
+@keyframes nimbo-shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
+}
+
+@keyframes nimbo-sparkle {
+  0%, 100% { opacity: 0.7; transform: scale(0.88) rotate(-8deg); }
+  50% { opacity: 1; transform: scale(1.15) rotate(8deg); }
+}
+
+@keyframes nimbo-bob {
+  0%, 100% { transform: translateY(0); }
+  52% { transform: translateY(-4px); }
+}
+
+@keyframes nimbo-hop {
+  0%, 100% { transform: translateY(0); }
+  42% { transform: translateY(-11px); }
+  73% { transform: translateY(-3px); }
+}
+
+@keyframes nimbo-float {
+  0%, 50%, 100% { transform: translateY(0); }
+  25%, 75% { transform: translateY(-7px); }
+}
+
+@keyframes nimbo-wave {
+  0%, 52%, 100% { transform: rotate(0deg); }
+  12%, 35%, 68%, 88% { transform: rotate(14deg); }
+  23%, 78% { transform: rotate(-8deg); }
+}
+
+@keyframes nimbo-hand-bounce {
+  0%, 100% { transform: rotate(0deg); }
+  45% { transform: rotate(10deg); }
+}
+
+@layer base {
+  [data-theme] {
+    color-scheme: light;
+    --ui-page: #f5f5eb;
+    --ui-text: #000f6e;
+    --ui-alert: #960f0f;
+    --ui-glass: rgb(255 255 255 / .63);
+    --ui-solid: #f5f8ff;
+    --ui-inset: rgb(255 255 255 / .35);
+    --ui-hover: #d9e9ff;
+    --ui-edge: #7889ac;
+    --ui-glass-edge: rgb(255 255 255 / .65);
+    --ui-shine: rgb(255 255 255 / .5);
+    --game-page: #e4edfd;
+    --game-halo: #b6cdf5;
+    --game-panel: rgb(250 252 255 / .94);
+    --game-inset: #f0f5ff;
+    --game-control: #e7effc;
+    --game-raised: #dce9fc;
+    --game-selected: #ccdef8;
+    --game-muted: #354774;
+    --game-accent: #233e80;
+    --game-gold: #6a4908;
+    --game-gold-tint: #fff1ce;
+    --game-rose: #960f35;
+    --game-rose-tint: #fce6ed;
+    --game-hero: radial-gradient(ellipse at 76% 45%, #b0d1fa, transparent 74%), linear-gradient(135deg, #f2f7ff, #e0ebff);
+    --game-shadow: rgb(0 15 110 / .14);
+    --game-veil: linear-gradient(to bottom, #e4edfd8c, #e4edfd55, #e4edfd);
+  }
+
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --ui-page: #0b1222;
+    --ui-text: #f5f5eb;
+    --ui-alert: #ffa4ad;
+    --ui-glass: rgb(22 31 51 / .92);
+    --ui-solid: #18243a;
+    --ui-inset: #10192b;
+    --ui-hover: #253b5d;
+    --ui-edge: #7185a6;
+    --ui-glass-edge: #465674;
+    --ui-shine: rgb(255 255 255 / .08);
+    --game-page: #0b1222;
+    --game-halo: #202f52;
+    --game-panel: rgb(22 31 51 / .95);
+    --game-inset: #10192b;
+    --game-control: #1c2941;
+    --game-raised: #1a2843;
+    --game-selected: #233c64;
+    --game-muted: #c8d4ea;
+    --game-accent: #96c3ff;
+    --game-gold: #e6c873;
+    --game-gold-tint: #312a29;
+    --game-rose: #ffa4ad;
+    --game-rose-tint: #2e2033;
+    --game-hero: radial-gradient(ellipse at 76% 45%, #294679, transparent 74%), linear-gradient(135deg, #141e37, #1a2c4b);
+    --game-shadow: rgb(8 14 34 / .45);
+    --game-veil: linear-gradient(to bottom, #0b1222e6, #0b1222c2, #0b1222);
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  @media (max-width: 39.999rem) and (forced-colors: none) {
+    html {
+      scrollbar-width: none;
+    }
+
+    html::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  body {
+    @apply bg-[var(--ui-page)] font-sans text-[color:var(--ui-text)];
+  }
+
+  button:not(:disabled), summary {
+    cursor: pointer;
+  }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
