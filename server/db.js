@@ -74,6 +74,11 @@ async function initPostgres() {
 }
 
 async function initSqlite() {
+  if (process.env.VERCEL) {
+    const err = new Error('Database is not configured. Connect Neon Postgres (DATABASE_URL) in Vercel Storage.')
+    err.status = 503
+    throw err
+  }
   const { default: Database } = await import('better-sqlite3')
   const defaultDbPath = path.resolve(import.meta.dirname, '..', 'data', 'litnum.sqlite')
   const dbPath = process.env.DATABASE_PATH

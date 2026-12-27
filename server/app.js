@@ -33,6 +33,9 @@ app.use((err, _req, res, _next) => {
   if (err?.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Request payload is too large.' })
   }
+  if (err?.status === 503) {
+    return res.status(503).json({ error: err.message })
+  }
   console.error('Server error:', err?.message || 'unknown error')
   return res.status(500).json({ error: 'Something went wrong on the server.' })
 })
