@@ -1,0 +1,238 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures for
+// LitNum Hub (Firebase Auth + Cloud Firestore Standard Edition):
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - name: string (required, 1..40 chars) - learner display name
+//   - email: string (required, 1..254 chars, valid email; matches auth token email when present)
+//   - bio: string (required, 0..140 chars) - short learner bio
+//   - photo: string (required, 0..220000 chars, empty string or 'data:image/jpeg;base64,...')
+//   - updatedAt: string (required, 1..40 chars, ISO-8601 timestamp string)
+//
+// Subcollection: users/{uid}/levelRecords
+// Document ID: {recordId}
+// Fields:
+//   - module: string (required, immutable on update, 'literacy' | 'numeracy')
+//   - level: int (required, immutable on update, 1..10)
+//   - points: int (required, 0..55, monotonic non-decreasing on update)
+//   - passed: bool (required, once true cannot revert to false on update)
+//   - stars: int (required, 0..5, monotonic non-decreasing on update)
+//   - review: map (optional, latest attempt review)
+//       - completed: bool (required)
+//       - points: int (required, 0..55)
+//       - stars: int (required, 0..5)
+//       - items: list (required, size <= 10)
+//   - updatedAt: string (required, 1..40 chars, ISO-8601 timestamp string)
+//
+// Subcollection: users/{uid}/questDrafts
+// Document ID: {draftId}
+// Fields:
+//   - module: string (required, immutable on update, 'literacy' | 'numeracy')
+//   - level: int (required, immutable on update, 1..10)
+//   - draft: map (required, in-progress quest state with bounded keys/lists)
+//   - updatedAt: string (required, 1..40 chars, ISO-8601 timestamp string)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path-scoped resource
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist on the incoming document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate the incoming document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate specified immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate email format and length
+    function isValidEmail(email) {
+      return isValidString(email, 1, 254) &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate email matches the authenticated token email when present
+    function matchesAuthEmail(email) {
+      return !('email' in request.auth.token) ||
+        !(request.auth.token.email is string) ||
+        request.auth.token.email.size() == 0 ||
+        email.lower() == request.auth.token.email.lower();
+    }
+
+    // Validate ISO-8601 date string format (YYYY-MM-DDTHH:MM:SS...)
+    function isValidDateString(dateStr) {
+      return isValidString(dateStr, 1, 40) &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    // Validate profile photo (empty string or JPEG base64 data URI up to 220,000 chars)
+    function isValidPhoto(photo) {
+      return photo is string &&
+        photo.size() <= 220000 &&
+        (photo == '' || (photo.size() >= 23 && photo[0:23] == 'data:image/jpeg;base64,'));
+    }
+
+    // Validate LitNum learning module
+    function isValidModule(module) {
+      return module is string && module in ['literacy', 'numeracy'];
+    }
+
+    // Validate level number (1..10)
+    function isValidLevel(level) {
+      return level is int && level >= 1 && level <= 10;
+    }
+
+    // Validate list type and max size
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    // Validate optional list inside a map
+    function isValidOptionalMapList(mapData, key, maxSize) {
+      return !(key in mapData) || isValidList(mapData[key], maxSize);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['name', 'email', 'bio', 'photo', 'updatedAt']) &&
+        hasRequiredFields(['name', 'email', 'bio', 'photo', 'updatedAt']) &&
+        isValidString(data.name, 1, 40) &&
+        isValidEmail(data.email) &&
+        matchesAuthEmail(data.email) &&
+        isValidString(data.bio, 0, 140) &&
+        isValidPhoto(data.photo) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    function isValidReview(review) {
+      return review is map &&
+        review.keys().hasOnly(['completed', 'points', 'stars', 'items']) &&
+        review.keys().hasAll(['completed', 'points', 'stars', 'items']) &&
+        review.completed is bool &&
+        review.points is int && review.points >= 0 && review.points <= 55 &&
+        review.stars is int && review.stars >= 0 && review.stars <= 5 &&
+        isValidList(review.items, 10);
+    }
+
+    function isValidLevelRecord(data) {
+      return hasOnlyAllowedFields(['module', 'level', 'points', 'passed', 'stars', 'review', 'updatedAt']) &&
+        hasRequiredFields(['module', 'level', 'points', 'passed', 'stars', 'updatedAt']) &&
+        isValidModule(data.module) &&
+        isValidLevel(data.level) &&
+        data.points is int && data.points >= 0 && data.points <= 55 &&
+        data.passed is bool &&
+        data.stars is int && data.stars >= 0 && data.stars <= 5 &&
+        (!('review' in data) || isValidReview(data.review)) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    function isValidLevelRecordUpdate(prev, next) {
+      return areImmutableFieldsUnchanged(['module', 'level']) &&
+        next.points >= prev.points &&
+        next.stars >= prev.stars &&
+        (!prev.passed || next.passed);
+    }
+
+    function isValidDraftMap(draft) {
+      return draft is map &&
+        draft.keys().hasOnly([
+          'run',
+          'answer',
+          'pick',
+          'hint',
+          'showStep',
+          'feedback',
+          'reviewing',
+          'events',
+          'history',
+          'hintedQuestions'
+        ]) &&
+        'run' in draft && draft.run is map &&
+        isValidOptionalMapList(draft, 'events', 100) &&
+        isValidOptionalMapList(draft, 'history', 10) &&
+        isValidOptionalMapList(draft, 'hintedQuestions', 10);
+    }
+
+    function isValidQuestDraft(data) {
+      return hasOnlyAllowedFields(['module', 'level', 'draft', 'updatedAt']) &&
+        hasRequiredFields(['module', 'level', 'draft', 'updatedAt']) &&
+        isValidModule(data.module) &&
+        isValidLevel(data.level) &&
+        isValidDraftMap(data.draft) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Learner profile documents (contains PII: strictly owner-only)
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUser(request.resource.data);
+      allow update: if isOwner(uid) && isValidUser(request.resource.data);
+      allow delete: if false;
+
+      // Best scores and latest attempt review per level
+      match /levelRecords/{recordId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidLevelRecord(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidLevelRecord(request.resource.data) &&
+          isValidLevelRecordUpdate(resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // In-progress quest drafts (resumable attempts)
+      match /questDrafts/{draftId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidQuestDraft(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidQuestDraft(request.resource.data) &&
+          areImmutableFieldsUnchanged(['module', 'level']);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
